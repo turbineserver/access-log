@@ -1,0 +1,162 @@
+module tests
+
+// The middleware in compiled turbine route tables: a matched route logged with its full pattern, the
+// table's own `404` and `405` inside the covered subtree logged with no route, routes and unmatched
+// paths outside the subtree not logged; the request id reaching the handler and the response; the
+// block form and the builder form logging alike; a log in the root router covering every request; a
+// router mounted at `/` and the `404` its parent answers; and requests through a server.
+import avin.net.http
+import avin.net.http.{Handler, Response, ServerRequest}
+import dev.turbineserver.access_log.{accessLog, JsonLines}
+import dev.turbineserver.turbine.{get, mount, put, router, Router, RouteTable, scope, use}
+
+// A handler answering 200 with `name` and the request id it was given.
+named(name: string) -> Handler = r -> Response.text(200, s"$name ${r.header("X-Request-Id").getOrElse("none")}")
+
+// The method, path, status, id and route of a plain line, its length, time and address left out.
+brief(line: string) -> string
+  val words = line.split(" ")
+  s"${words(0)} ${words(1)} ${words(2)} ${words(5)} ${words(7)}"
+
+// An app whose `/api` subtree is logged to `kept`, declared by blocks.
+blockApp(kept: Kept) -> Router = router
+  get("/health", named("health"))
+  scope("/api")
+    use(accessLog(line -> kept.add(line), ids = counted()))
+    get("/items", named("items"))
+    put("/items/:id", named("put item"))
+
+// The same app, built.
+builtApp(kept: Kept) -> Router = router()
+  .get("/health", named("health"))
+  .mount(
+    "/api",
+    router().use(accessLog(line -> kept.add(line), ids = counted())).get("/items", named("items")).put(
+      "/items/:id",
+      named("put item")
+    )
+  )
+
+// The table `r` compiles to, trapping where it does not compile.
+compiled(r: Router) -> RouteTable = r.compile() match
+  Ok(table) -> table
+  Err(problems) -> fail(s"the router does not compile: ${problems.mkString("; ")}")
+
+// What the app's table logs, for an app declared either way.
+loggedAnswers(app: (Kept) -> Router)
+  val kept = Kept()
+  val table = compiled(app(kept))
+  val listed = table.handle(ServerRequest("GET", "/api/items"))
+  assertEq(s"${listed.text} ${listed.header("X-Request-Id")}", "items id1 Some(id1)")
+  val saved = table.handle(ServerRequest("PUT", "/api/items/7", [("X-Request-Id", "client-7")]))
+  assertEq(s"${saved.text} ${saved.header("X-Request-Id")}", "put item client-7 Some(client-7)")
+  val wrongMethod = table.handle(ServerRequest("GET", "/api/items/7"))
+  assertEq(s"${wrongMethod.status} ${wrongMethod.header("X-Request-Id")}", "405 Some(id2)")
+  assert(wrongMethod.header("Allow").isDefined)
+  val missing = table.handle(ServerRequest("GET", "/api/nothing"))
+  assertEq(s"${missing.status} ${missing.header("X-Request-Id")}", "404 Some(id3)")
+  assertEq(table.handle(ServerRequest("GET", "/health")).text, "health none")
+  assertEq(table.handle(ServerRequest("GET", "/nothing")).header("X-Request-Id"), None)
+  assertEq(table.handle(ServerRequest("PUT", "/health")).header("X-Request-Id"), None)
+  assertEq(
+    kept.all.map(brief),
+    [
+      "GET /api/items 200 id=id1 route=/api/items",
+      "PUT /api/items/7 200 id=client-7 route=/api/items/:id",
+      "GET /api/items/7 405 id=id2 route=-",
+      "GET /api/nothing 404 id=id3 route=-"
+    ]
+  )
+
+@test("a route's full pattern, and the table's own `404` and `405` in the subtree, logged in the block form")
+blockLogged()
+  loggedAnswers(blockApp)
+
+@test("a route's full pattern, and the table's own `404` and `405` in the subtree, logged in the builder form")
+builtLogged()
+  loggedAnswers(builtApp)
+
+@test("the block form and the builder form list the same routes, each covered by one middleware under `/api`")
+sameEndpoints()
+  val block = compiled(blockApp(Kept()))
+  val built = compiled(builtApp(Kept()))
+  val listing = (t: RouteTable) -> t.endpoints.map(e -> s"${e.method} ${e.pattern} ${e.middleware.size}")
+  assertEq(listing(block), ["GET /health 0", "GET /api/items 1", "PUT /api/items/:id 1"])
+  assertEq(listing(built), listing(block))
+
+@test("a log in the root router covers every request: routes, the `404` and the `405`, outside any scope")
+rootLogged()
+  val kept = Kept()
+  val app = router
+    use(accessLog(line -> kept.add(line), ids = counted()))
+    get("/health", named("health"))
+    scope("/users/:id")
+      get("/posts", named("posts"))
+  val table = compiled(app)
+  _ = table.handle(ServerRequest("GET", "/health"))
+  _ = table.handle(ServerRequest("GET", "/users/7/posts"))
+  _ = table.handle(ServerRequest("GET", "/nothing"))
+  _ = table.handle(ServerRequest("POST", "/health"))
+  _ = table.handle(ServerRequest("HEAD", "/health"))
+  assertEq(
+    kept.all.map(brief),
+    [
+      "GET /health 200 id=id1 route=/health",
+      "GET /users/7/posts 200 id=id2 route=/users/:id/posts",
+      "GET /nothing 404 id=id3 route=-",
+      "POST /health 405 id=id4 route=-",
+      "HEAD /health 200 id=id5 route=/health"
+    ]
+  )
+
+@test("a router mounted at `/` logs its routes and their `405`, but a `404` runs only the parent's middleware")
+mountedAtRoot()
+  val kept = Kept()
+  val inner = router
+    use(accessLog(line -> kept.add(line), ids = counted()))
+    put("/items/:id", named("put item"))
+  val uncovered = router
+    get("/health", named("health"))
+    mount("/", inner)
+  val table = compiled(uncovered)
+  _ = table.handle(ServerRequest("PUT", "/items/7"))
+  _ = table.handle(ServerRequest("GET", "/items/7"))
+  _ = table.handle(ServerRequest("GET", "/nothing"))
+  assertEq(kept.all.map(brief), ["PUT /items/7 200 id=id1 route=/items/:id", "GET /items/7 405 id=id2 route=-"])
+  val rootKept = Kept()
+  val covering = router
+    use(accessLog(line -> rootKept.add(line), ids = counted("r")))
+    get("/health", named("health"))
+    mount("/", inner)
+  _ = compiled(covering).handle(ServerRequest("GET", "/nothing"))
+  assertEq(rootKept.all.map(brief), ["GET /nothing 404 id=r1 route=-"])
+
+@test("through a server: JSON lines with the client's address, a sent id echoed, a made one, and the `404`")
+throughServer()
+  val kept = Kept()
+  val app = router
+    use(accessLog(line -> kept.add(line), JsonLines, ids = () -> "made-here"))
+    get("/who/:name", r -> Response.text(200, s"${r.remote} ${r.route} ${r.header("X-Request-Id")}"))
+  val server = http.serve("127.0.0.1", 0, compiled(app).handle).ok.get
+  defer server.shutdown()
+  val base = s"http://127.0.0.1:${server.port()}"
+  val first = http.get(base + "/who/ann", [("X-Request-Id", "client-1")]).ok.get
+  assertEq(
+    s"${first.status} ${first.text} ${first.header("X-Request-Id")}",
+    "200 Some(127.0.0.1) Some(/who/:name) Some(client-1) Some(client-1)"
+  )
+  val second = http.get(base + "/who/bo").ok.get
+  assertEq(s"${second.status} ${second.header("X-Request-Id")}", "200 Some(made-here)")
+  val missing = http.get(base + "/nobody").ok.get
+  assertEq(s"${missing.status} ${missing.header("X-Request-Id")}", "404 Some(made-here)")
+  val withoutTimes = kept.all.map(
+    l -> l.slice(0, l.indexOf(",\"bytes\"")) + l.slice(l.indexOf(",\"remote\""), l.byteLength)
+  )
+  assertEq(
+    withoutTimes,
+    [
+      "{\"id\":\"client-1\",\"method\":\"GET\",\"path\":\"/who/ann\",\"status\":200,\"remote\":\"127.0.0.1\",\"route\":\"/who/:name\"}",
+      "{\"id\":\"made-here\",\"method\":\"GET\",\"path\":\"/who/bo\",\"status\":200,\"remote\":\"127.0.0.1\",\"route\":\"/who/:name\"}",
+      "{\"id\":\"made-here\",\"method\":\"GET\",\"path\":\"/nobody\",\"status\":404,\"remote\":\"127.0.0.1\",\"route\":null}"
+    ]
+  )

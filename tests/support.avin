@@ -1,0 +1,26 @@
+module tests
+
+// What the tests share: a sink keeping the lines written to it, a clock moving 1.5 ms each time it is
+// read, request ids counted from one, and a handler answering with the request id it was given.
+import avin.net.http.{Response, ServerRequest}
+import avin.threads.{Atomic, Mutex}
+import avin.time.Duration
+
+// A sink keeping its lines, in the order written.
+class Kept(): Sendable
+  val lines = Mutex(Vector.empty[string]())
+  add(line: string) = _ = lines.update(v -> v :+ line)
+  all -> Vector[string] = lines.get()
+
+// A clock starting at zero and moving 1.5 ms each time it is read.
+ticking() -> @sendable () -> Duration
+  val now = Atomic(long(0))
+  () -> Duration(now.add(1500))
+
+// Request ids `<prefix>1`, `<prefix>2`, … in the order asked for.
+counted(prefix: string = "id") -> @sendable () -> string
+  val counter = Atomic(0)
+  () -> s"$prefix${counter.add(1)}"
+
+// A handler answering 200 `hello <id>`, the request id it was given, or `none`.
+hello(r: ServerRequest) -> Response = Response.text(200, s"hello ${r.header("X-Request-Id").getOrElse("none")}")

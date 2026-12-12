@@ -1,0 +1,131 @@
+module tests
+
+// The README's examples: the `/api` scope logged and served, the request id coming back, `/health` not
+// logged; the lines it shows, plain and JSON, for the `PUT` and the typo; the same router built; the
+// logger form; the request id rules; and a router mounted at `/` logged from the root.
+import avin.log.{Json, Logger, Sink}
+import avin.net.http
+import avin.net.http.{Response, ServerRequest}
+import avin.time.Instant
+import dev.turbineserver.access_log.{accessLog, isRequestId, JsonLines, LogSink, RequestIdHeader}
+import dev.turbineserver.turbine.{get, put, router, Router, scope, use}
+
+readmeItems(r: ServerRequest) -> Response = Response.text(200, "the items")
+
+readmeSaveItem(r: ServerRequest) -> Response = Response.text(200, s"saved ${r.param("id")}")
+
+val readmeApp = router
+  get("/health", _ -> Response.text(200, "ok"))
+  scope("/api")
+    use(accessLog())
+    get("/items", readmeItems)
+    put("/items/:id", readmeSaveItem)
+
+// The README's app logging to `sink` in plain lines, declared by blocks.
+readmeKeptApp(sink: LogSink) -> Router = router
+  get("/health", _ -> Response.text(200, "ok"))
+  scope("/api")
+    use(accessLog(sink, ids = () -> "5f0ce1"))
+    get("/items", readmeItems)
+    put("/items/:id", readmeSaveItem)
+
+// The same, built.
+readmeBuiltApp(sink: LogSink) -> Router = router()
+  .get("/health", _ -> Response.text(200, "ok"))
+  .mount(
+    "/api",
+    router().use(accessLog(sink, ids = () -> "5f0ce1")).get("/items", readmeItems).put("/items/:id", readmeSaveItem)
+  )
+
+// A plain line with its time left out.
+untimed(line: string) -> string
+  val words = line.split(" ")
+  (words.take(4) ++ words.drop(5)).mkString(" ")
+
+// The README's claims about the lines, against the app `app` makes.
+readmeLines(app: (LogSink) -> Router)
+  val kept = Kept()
+  val table = app(line -> kept.add(line))
+  val compiled = table.compile().ok.get
+  _ = compiled.handle(ServerRequest("PUT", "/api/items/7", remote = Some("127.0.0.1")))
+  _ = compiled.handle(ServerRequest("GET", "/api/itemz", remote = Some("127.0.0.1")))
+  _ = compiled.handle(ServerRequest("GET", "/health"))
+  assertEq(
+    kept.all.map(untimed),
+    [
+      "PUT /api/items/7 200 7 id=5f0ce1 remote=127.0.0.1 route=/api/items/:id",
+      "GET /api/itemz 404 10 id=5f0ce1 remote=127.0.0.1 route=-"
+    ]
+  )
+
+@test("the README's example served: the request id comes back, `/health` carries none")
+readmeServe()
+  val table = readmeApp.compile().ok.get
+  val server = http.serve("127.0.0.1", 0, table.handle).ok.get
+  defer server.shutdown()
+  val base = s"http://127.0.0.1:${server.port()}"
+  val saved = http.send(http.Request("PUT", base + "/api/items/7")).ok.get
+  assertEq(saved.text, "saved 7")
+  assert(saved.header(RequestIdHeader).map(isRequestId) == Some(true))
+  assertEq(saved.header(RequestIdHeader).get.byteLength, 32)
+  assertEq(http.get(base + "/health").ok.get.header(RequestIdHeader), None)
+
+@test("the README's lines hold of its block form and of its builder form")
+readmeForms()
+  readmeLines(readmeKeptApp)
+  readmeLines(readmeBuiltApp)
+
+@test("the README's JSON line")
+readmeJson()
+  val kept = Kept()
+  val app = router
+    scope("/api")
+      use(accessLog(line -> kept.add(line), format = JsonLines, clock = ticking(), ids = () -> "5f0ce1"))
+      put("/items/:id", readmeSaveItem)
+  _ = app.compile().ok.get.handle(ServerRequest("PUT", "/api/items/7", remote = Some("127.0.0.1")))
+  assertEq(
+    kept.all,
+    [
+      "{\"id\":\"5f0ce1\",\"method\":\"PUT\",\"path\":\"/api/items/7\",\"status\":200,\"bytes\":7,\"micros\":1500,\"remote\":\"127.0.0.1\",\"route\":\"/api/items/:id\"}"
+    ]
+  )
+
+@test("the README's logger form: an `Info` record `request`, what is not known left out")
+readmeLogger()
+  val kept = Kept()
+  val logger = Logger(format = Json, sink = Sink(line -> kept.add(line)), clock = () -> Instant(0))
+  val app = router
+    use(accessLog(logger, ticking(), () -> "5f0ce1"))
+    get("/items", readmeItems)
+  _ = app.compile().ok.get.handle(ServerRequest("GET", "/itemz"))
+  assertEq(
+    kept.all.map(l -> l.slice(l.indexOf("\"message\""), l.byteLength).trim),
+    [
+      "\"message\":\"request\",\"id\":\"5f0ce1\",\"method\":\"GET\",\"path\":\"/itemz\",\"status\":404,\"bytes\":10,\"micros\":1500}"
+    ]
+  )
+
+@test("the README's request id rules: a sensible id kept, any other replaced, a handler's own kept")
+readmeIds()
+  val handler = accessLog(_ -> (), ids = () -> "new")(r -> Response.text(200, r.header(RequestIdHeader).getOrElse("")))
+  val kept = handler(ServerRequest("GET", "/", [("X-Request-Id", "abc-1")]))
+  assertEq(s"${kept.text} ${kept.header(RequestIdHeader)}", "abc-1 Some(abc-1)")
+  val replaced = handler(ServerRequest("GET", "/", [("X-Request-Id", "a b")]))
+  assertEq(s"${replaced.text} ${replaced.header(RequestIdHeader)}", "new Some(new)")
+  val own = accessLog(_ -> ())(_ -> Response.empty(204).withHeader(RequestIdHeader, "mine"))
+  assertEq(own(ServerRequest("GET", "/")).header(RequestIdHeader), Some("mine"))
+
+@test("the README's scoping rule: under a router mounted at `/`, a `404` is logged from the root")
+readmeMountedAtRoot()
+  val kept = Kept()
+  val sink: LogSink = line -> kept.add(line)
+  val api = router().use(accessLog(sink)).get("/items", readmeItems)
+  val partly = router().get("/health", _ -> Response.text(200, "ok")).mount("/", api)
+  _ = partly.compile().ok.get.handle(ServerRequest("GET", "/itemz"))
+  assertEq(kept.all.length, 0)
+  val whole = router().use(accessLog(sink)).get("/health", _ -> Response.text(200, "ok")).mount(
+    "/",
+    router().get("/items", readmeItems)
+  )
+  _ = whole.compile().ok.get.handle(ServerRequest("GET", "/itemz"))
+  assertEq(kept.all.map(l -> l.split(" ").take(3).mkString(" ")), ["GET /itemz 404"])

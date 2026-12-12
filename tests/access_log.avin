@@ -1,0 +1,181 @@
+module tests
+
+// The middleware around a handler, without a route table: a line for each request in the plain and
+// the JSON-lines formats, with its method, decoded path, status, body length, duration by an injected
+// clock, request id, client address and route; a request id taken from the request where it is
+// sensible, made by `ids` where it is missing or is not, replacing the one sent, seen by the handler,
+// echoed in the response, and left alone where the handler set its own; a streamed body's length
+// known and not; a path holding spaces, quotes, backslashes, control characters and Unicode, escaped
+// for each format; a route carried by the request written in each format; the logger form; the
+// default sink; and lines written from several threads at once, each whole.
+import avin.log.{Info, Json, Logger, Sink, Warn}
+import avin.net.http.{Response, ServerRequest}
+import avin.threads.{Atomic, spawn}
+import avin.time.Instant
+import dev.turbineserver.access_log.{accessLog, isRequestId, JsonLines, newRequestId, PlainLines, RequestIdHeader}
+
+@test("a request without an id is given one, which the handler reads and the response carries")
+givenAnId()
+  val kept = Kept()
+  val h = accessLog(line -> kept.add(line), clock = ticking(), ids = counted())(hello)
+  val r = h(ServerRequest("GET", "/items/7?q=secret", remote = Some("127.0.0.1")))
+  assertEq(s"${r.text} ${r.header("X-Request-Id")}", "hello id1 Some(id1)")
+  assertEq(kept.all, ["GET /items/7 200 9 1.5ms id=id1 remote=127.0.0.1 route=-"])
+
+@test("a sensible id the client sent is kept, whatever the case of its header's name")
+sentIdKept()
+  val kept = Kept()
+  val h = accessLog(line -> kept.add(line), clock = ticking(), ids = counted())(hello)
+  val r = h(ServerRequest("POST", "/a", Vector(("x-request-id", "abc-123_./:+=@XYZ"))))
+  assertEq(s"${r.text} ${r.header("X-Request-Id")}", "hello abc-123_./:+=@XYZ Some(abc-123_./:+=@XYZ)")
+  assertEq(kept.all, ["POST /a 200 23 1.5ms id=abc-123_./:+=@XYZ remote=- route=-"])
+
+@test("an empty id, one too long, and ones holding a space, a quote or a non-ASCII letter are replaced")
+badIdsReplaced()
+  val kept = Kept()
+  val h = accessLog(line -> kept.add(line), clock = ticking(), ids = counted())(hello)
+  val long129 = "a".repeat(129)
+  val answers = ["", long129, "a b", "a\"b", "é"].map(sent ->
+    val r = h(ServerRequest("GET", "/x", Vector(("X-Request-Id", sent), ("X-Request-Id", "second"))))
+    s"${r.text} ${r.header("X-Request-Id")}")
+  assertEq(
+    answers,
+    ["hello id1 Some(id1)", "hello id2 Some(id2)", "hello id3 Some(id3)", "hello id4 Some(id4)", "hello id5 Some(id5)"]
+  )
+  assertEq(
+    kept.all.map(l -> l.slice(0, l.indexOf(" remote"))),
+    Vector.tabulate(5, i -> s"GET /x 200 9 1.5ms id=id${i + 1}")
+  )
+
+@test("an id of 128 characters is kept, and `isRequestId` says which ids are taken")
+idBounds()
+  val kept = Kept()
+  val h = accessLog(line -> kept.add(line), clock = ticking(), ids = counted())(hello)
+  val long128 = "a".repeat(128)
+  assertEq(h(ServerRequest("GET", "/x", Vector(("X-Request-Id", long128)))).header("X-Request-Id"), Some(long128))
+  assertEq(kept.all, [s"GET /x 200 134 1.5ms id=$long128 remote=- route=-"])
+  assertEq(
+    [isRequestId(""), isRequestId("a"), isRequestId(long128), isRequestId("a".repeat(129)), isRequestId("a\nb")],
+    [false, true, true, false, false]
+  )
+  assertEq(RequestIdHeader, "X-Request-Id")
+
+@test("a new request id is 32 lower-case hexadecimal digits, a different one each time")
+newIds()
+  val a = newRequestId()
+  assertEq(a.byteLength, 32)
+  assertEq(a.indexWhere(c -> !('0' <= c <= '9' || 'a' <= c <= 'f')), -1)
+  assert(isRequestId(a))
+  assert(a != newRequestId())
+
+@test("a handler's own `X-Request-Id` is kept, and the line still names the id the request carried")
+handlerOwnId()
+  val kept = Kept()
+  val own = accessLog(line -> kept.add(line), clock = ticking(), ids = counted())(_ ->
+    Response.empty(204).withHeader("x-request-id", "mine"))
+  assertEq(own(ServerRequest("DELETE", "/z")).headers, [("x-request-id", "mine")])
+  assertEq(kept.all, ["DELETE /z 204 0 1.5ms id=id1 remote=- route=-"])
+
+@test("a streamed body's length is written where it was said beforehand, and `-` where not")
+streamedLengths()
+  val kept = Kept()
+  val log = accessLog(line -> kept.add(line), clock = ticking(), ids = counted())
+  _ = log(_ -> Response.stream(200, "text/plain", 42, _ -> ()))(ServerRequest("GET", "/sized"))
+  _ = log(_ -> Response.stream(200, "text/plain", _ -> ()))(ServerRequest("GET", "/chunked"))
+  assertEq(
+    kept.all,
+    ["GET /sized 200 42 1.5ms id=id1 remote=- route=-", "GET /chunked 200 - 1.5ms id=id2 remote=- route=-"]
+  )
+
+@test("a plain line holds the decoded path, with what would break a line of fields escaped")
+plainPathEscaped()
+  val kept = Kept()
+  val h = accessLog(line -> kept.add(line), clock = ticking(), ids = counted())(hello)
+  _ = h(ServerRequest("GET", "/caf%C3%A9/%E6%97%A5%20x%22y%5Cz%0A%09%7F"))
+  assertEq(kept.all, ["GET /café/日%20x%22y%5Cz%0A%09%7F 200 9 1.5ms id=id1 remote=- route=-"])
+
+@test("JSON lines: fields as JSON values, the path escaped as a JSON string, what is not known `null`")
+jsonLines()
+  val kept = Kept()
+  val json = accessLog(line -> kept.add(line), JsonLines, ticking(), counted())
+  val j = json(hello)
+  _ = j(ServerRequest("GET", "/items/7", remote = Some("::1")))
+  _ = j(ServerRequest("GET", "/caf%C3%A9/%20x%22y%5Cz%0A%09%7F%01", Vector(("X-Request-Id", "given"))))
+  _ = json(_ -> Response.stream(500, "text/plain", _ -> ()))(ServerRequest("PUT", "/"))
+  assertEq(
+    kept.all,
+    [
+      "{\"id\":\"id1\",\"method\":\"GET\",\"path\":\"/items/7\",\"status\":200,\"bytes\":9,\"micros\":1500,\"remote\":\"::1\",\"route\":null}",
+      "{\"id\":\"given\",\"method\":\"GET\",\"path\":\"/café/ x\\\"y\\\\z\\n\\t\\u007F\\u0001\",\"status\":200,\"bytes\":11,\"micros\":1500,\"remote\":null,\"route\":null}",
+      "{\"id\":\"id2\",\"method\":\"PUT\",\"path\":\"/\",\"status\":500,\"bytes\":null,\"micros\":1500,\"remote\":null,\"route\":null}"
+    ]
+  )
+
+@test("a request carrying the pattern of its route has it written in each format, escaped for each")
+routeWritten()
+  val kept = Kept()
+  val plain = accessLog(line -> kept.add(line), PlainLines, ticking(), counted())(hello)
+  val json = accessLog(line -> kept.add(line), JsonLines, ticking(), counted("j"))(hello)
+  val routed = ServerRequest("GET", "/items/7", route = Some("/items/:id"))
+  _ = plain(routed)
+  _ = json(routed)
+  _ = plain(ServerRequest("GET", "/a%20b", route = Some("/a b/\"q\"")))
+  assertEq(
+    kept.all,
+    [
+      "GET /items/7 200 9 1.5ms id=id1 remote=- route=/items/:id",
+      "{\"id\":\"j1\",\"method\":\"GET\",\"path\":\"/items/7\",\"status\":200,\"bytes\":8,\"micros\":1500,\"remote\":null,\"route\":\"/items/:id\"}",
+      "GET /a%20b 200 9 1.5ms id=id2 remote=- route=/a%20b/%22q%22"
+    ]
+  )
+
+// A JSON logger writing to `kept` at `Info` and above, its time always the epoch.
+keptLogger(kept: Kept) -> Logger =
+  Logger(format = Json, sink = Sink(line -> kept.add(line)), clock = () -> Instant(0), fields = [("app", "shop")])
+
+@test("the logger form: an `Info` record `request` with the fields known, after the logger's own")
+loggerForm()
+  val kept = Kept()
+  val h = accessLog(keptLogger(kept), ticking(), counted())(hello)
+  _ = h(ServerRequest("GET", "/items/7", remote = Some("127.0.0.1"), route = Some("/items/:id")))
+  _ = accessLog(keptLogger(kept), ticking(), counted("s"))(_ -> Response.stream(200, "text/plain", _ -> ()))(
+    ServerRequest("POST", "/up", Vector(("X-Request-Id", "sent-1")))
+  )
+  val lines = kept.all.map(l -> l.slice(l.indexOf("\"level\""), l.byteLength).trim)
+  assertEq(
+    lines,
+    [
+      "\"level\":\"info\",\"message\":\"request\",\"app\":\"shop\",\"id\":\"id1\",\"method\":\"GET\",\"path\":\"/items/7\",\"status\":200,\"bytes\":9,\"micros\":1500,\"remote\":\"127.0.0.1\",\"route\":\"/items/:id\"}",
+      "\"level\":\"info\",\"message\":\"request\",\"app\":\"shop\",\"id\":\"sent-1\",\"method\":\"POST\",\"path\":\"/up\",\"status\":200,\"micros\":1500}"
+    ]
+  )
+
+@test("the logger form passes the request id on as the other form does, and makes no record above `Info`")
+loggerQuiet()
+  val kept = Kept()
+  val h = accessLog(keptLogger(kept).atLevel(Warn), ticking(), counted())(hello)
+  val r = h(ServerRequest("GET", "/quiet"))
+  assertEq(s"${r.text} ${r.header("X-Request-Id")}", "hello id1 Some(id1)")
+  assertEq(kept.all, Vector.empty[string]())
+  assertEq(keptLogger(kept).level, Info)
+
+@test("the default sink is standard error: the request answered as with any other")
+defaultSink()
+  val r = accessLog(clock = ticking(), ids = () -> "e")(hello)(ServerRequest("GET", "/stderr"))
+  assertEq(s"${r.text} ${r.header("X-Request-Id")}", "hello e Some(e)")
+
+@test("several threads logging through one middleware: every line whole, every id its own")
+manyThreads()
+  val many = Kept()
+  val made = Atomic(0)
+  val shared = accessLog(line -> many.add(line), ids = () -> s"t${made.add(1)}")(hello)
+  val threads = Vector.tabulate(8, t -> spawn(() ->
+    for i in 0 ..< 50
+      _ = shared(ServerRequest("GET", s"/t/$t/$i"))
+    ()))
+  for t in threads
+    t.join()
+  val all = many.all
+  assertEq(all.length, 400)
+  assert(all.forall(l -> l.startsWith("GET /t/") && l.contains(" 200 ") && l.endsWith(" remote=- route=-")))
+  assertEq(all.map(l -> l.slice(l.indexOf("id="), l.indexOf(" remote"))).toSet.size, 400)
