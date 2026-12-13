@@ -36,7 +36,7 @@ trapLogged()
   val base = s"http://127.0.0.1:${server.port()}"
   assertEq(http.get(base + "/boom/7").ok.get.status, 500)
   assertEq(kept.all.length, 1)
-  assertEq(kept.all(0).slice(0, kept.all(0).indexOf(" remote")), "GET /boom/7 500 - 3.0ms id=id1")
+  assertEq(kept.all(0).slice(0, kept.all(0).indexOf(" remote")), "GET /boom/7 500 22 1.5ms id=id1")
   assertEq(kept.all(0).slice(kept.all(0).indexOf(" route"), kept.all(0).byteLength), " route=/boom/:n")
 
 @test("a request after a trap is logged as any other")
@@ -53,7 +53,10 @@ afterTrap()
   val after = http.get(base + "/fine").ok.get
   assertEq(s"${after.status} ${after.text}", "200 fine")
   assertEq(http.get(base + "/boom").ok.get.status, 500)
-  assertEq(kept.all.map(short), ["GET /boom 500 id1 /boom", "GET /fine 200 id2 /fine", "GET /boom 500 id3 /boom"])
+  assertEq(
+    kept.all.map(short),
+    ["GET /boom 500 id=id1 route=/boom", "GET /fine 200 id=id2 route=/fine", "GET /boom 500 id=id3 route=/boom"]
+  )
 
 @test("a trap under a mounted router is logged with its full route")
 trapUnderMount()
@@ -66,7 +69,7 @@ trapUnderMount()
   val base = s"http://127.0.0.1:${server.port()}"
   assertEq(http.get(base + "/api/boom").ok.get.status, 500)
   assertEq(http.get(base + "/health").ok.get.status, 200)
-  assertEq(kept.all.map(short), ["GET /api/boom 500 id1 /api/boom"])
+  assertEq(kept.all.map(short), ["GET /api/boom 500 id=id1 route=/api/boom"])
 
 @test("nested access logs each write a line for a trap, and one for a normal request")
 nestedLogs()
@@ -83,8 +86,8 @@ nestedLogs()
   val base = s"http://127.0.0.1:${server.port()}"
   assertEq(http.get(base + "/api/boom").ok.get.status, 500)
   assertEq(http.get(base + "/api/ok").ok.get.status, 200)
-  assertEq(outer.all.map(short), ["GET /api/boom 500 o1 /api/boom", "GET /api/ok 200 o2 /api/ok"])
-  assertEq(inner.all.map(short), ["GET /api/boom 500 i1 /api/boom", "GET /api/ok 200 i2 /api/ok"])
+  assertEq(outer.all.map(short), ["GET /api/boom 500 id=o1 route=/api/boom", "GET /api/ok 200 id=o2 route=/api/ok"])
+  assertEq(inner.all.map(short), ["GET /api/boom 500 id=o1 route=/api/boom", "GET /api/ok 200 id=o2 route=/api/ok"])
 
 @test("a trap is logged in JSON lines with status 500")
 trapJson()
@@ -132,4 +135,4 @@ responseUnchanged()
   val answered = http.get(s"http://127.0.0.1:${server.port()}/api/boom").ok.get
   assertEq(s"${answered.status} ${answered.text} ${answered.header("X-Inner")}", "503 replaced Some(yes)")
   assertEq(answered.header("X-Request-Id"), None)
-  assertEq(kept.all.map(short), ["GET /api/boom 503 id1 /api/boom"])
+  assertEq(kept.all.map(short), ["GET /api/boom 503 id=id1 route=/api/boom"])
