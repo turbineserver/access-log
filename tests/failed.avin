@@ -1,0 +1,135 @@
+module tests
+
+// A handler that traps, through a server: logged once with status `500`, its route and duration, in
+// the plain, JSON-lines and logger forms; a trap under a mounted router; nested access logs each
+// writing a line; a request after a trap logged as any other; and the response an observer is given
+// sent as it was, whatever an inner observer decided.
+import avin.log.{Json, Logger, Sink}
+import avin.net.http
+import avin.net.http.{Handler, Response, ServerRequest}
+import avin.time.Instant
+import dev.turbineserver.access_log.{accessLog, JsonLines}
+import dev.turbineserver.turbine.{get, mount, router, Router, RouteTable, scope, use}
+
+compiledTable(r: Router) -> RouteTable = r.compile() match
+  Ok(table) -> table
+  Err(problems) -> fail(s"the router does not compile: ${problems.mkString("; ")}")
+
+boom(r: ServerRequest) -> Response = fail("boom")
+
+fine(r: ServerRequest) -> Response = Response.text(200, "fine")
+
+// The method, path, status, id and route of a plain line.
+short(line: string) -> string
+  val words = line.split(" ")
+  s"${words(0)} ${words(1)} ${words(2)} ${words(5)} ${words(7)}"
+
+@test("a trapping handler is logged once, with status 500, its route and the time it took")
+trapLogged()
+  val kept = Kept()
+  val app = router
+    use(accessLog(line -> kept.add(line), clock = ticking(), ids = counted()))
+    get("/boom/:n", boom)
+    get("/fine", fine)
+  val server = http.serve("127.0.0.1", 0, compiledTable(app).handle).ok.get
+  defer server.shutdown()
+  val base = s"http://127.0.0.1:${server.port()}"
+  assertEq(http.get(base + "/boom/7").ok.get.status, 500)
+  assertEq(kept.all.length, 1)
+  assertEq(kept.all(0).slice(0, kept.all(0).indexOf(" remote")), "GET /boom/7 500 - 3.0ms id=id1")
+  assertEq(kept.all(0).slice(kept.all(0).indexOf(" route"), kept.all(0).byteLength), " route=/boom/:n")
+
+@test("a request after a trap is logged as any other")
+afterTrap()
+  val kept = Kept()
+  val app = router
+    use(accessLog(line -> kept.add(line), ids = counted()))
+    get("/boom", boom)
+    get("/fine", fine)
+  val server = http.serve("127.0.0.1", 0, compiledTable(app).handle).ok.get
+  defer server.shutdown()
+  val base = s"http://127.0.0.1:${server.port()}"
+  assertEq(http.get(base + "/boom").ok.get.status, 500)
+  val after = http.get(base + "/fine").ok.get
+  assertEq(s"${after.status} ${after.text}", "200 fine")
+  assertEq(http.get(base + "/boom").ok.get.status, 500)
+  assertEq(kept.all.map(short), ["GET /boom 500 id1 /boom", "GET /fine 200 id2 /fine", "GET /boom 500 id3 /boom"])
+
+@test("a trap under a mounted router is logged with its full route")
+trapUnderMount()
+  val kept = Kept()
+  val app = router
+    get("/health", fine)
+    mount("/api", router().use(accessLog(line -> kept.add(line), ids = counted())).get("/boom", boom).get("/ok", fine))
+  val server = http.serve("127.0.0.1", 0, compiledTable(app).handle).ok.get
+  defer server.shutdown()
+  val base = s"http://127.0.0.1:${server.port()}"
+  assertEq(http.get(base + "/api/boom").ok.get.status, 500)
+  assertEq(http.get(base + "/health").ok.get.status, 200)
+  assertEq(kept.all.map(short), ["GET /api/boom 500 id1 /api/boom"])
+
+@test("nested access logs each write a line for a trap, and one for a normal request")
+nestedLogs()
+  val outer = Kept()
+  val inner = Kept()
+  val app = router
+    use(accessLog(line -> outer.add(line), ids = counted("o")))
+    scope("/api")
+      use(accessLog(line -> inner.add(line), ids = counted("i")))
+      get("/boom", boom)
+      get("/ok", fine)
+  val server = http.serve("127.0.0.1", 0, compiledTable(app).handle).ok.get
+  defer server.shutdown()
+  val base = s"http://127.0.0.1:${server.port()}"
+  assertEq(http.get(base + "/api/boom").ok.get.status, 500)
+  assertEq(http.get(base + "/api/ok").ok.get.status, 200)
+  assertEq(outer.all.map(short), ["GET /api/boom 500 o1 /api/boom", "GET /api/ok 200 o2 /api/ok"])
+  assertEq(inner.all.map(short), ["GET /api/boom 500 i1 /api/boom", "GET /api/ok 200 i2 /api/ok"])
+
+@test("a trap is logged in JSON lines with status 500")
+trapJson()
+  val kept = Kept()
+  val app = router
+    use(accessLog(line -> kept.add(line), JsonLines, ids = () -> "x1"))
+    get("/boom", boom)
+  val server = http.serve("127.0.0.1", 0, compiledTable(app).handle).ok.get
+  defer server.shutdown()
+  assertEq(http.get(s"http://127.0.0.1:${server.port()}/boom").ok.get.status, 500)
+  assertEq(kept.all.length, 1)
+  val line = kept.all(0)
+  assert(line.contains("\"id\":\"x1\",\"method\":\"GET\",\"path\":\"/boom\",\"status\":500,"))
+  assert(line.endsWith("\"route\":\"/boom\"}"))
+
+@test("a trap is logged through a logger as an `Info` record with status 500")
+trapLogger()
+  val kept = Kept()
+  val logger = Logger(format = Json, sink = Sink(line -> kept.add(line)), clock = () -> Instant(0))
+  val app = router
+    use(accessLog(logger, ids = () -> "x1"))
+    get("/boom", boom)
+  val server = http.serve("127.0.0.1", 0, compiledTable(app).handle).ok.get
+  defer server.shutdown()
+  assertEq(http.get(s"http://127.0.0.1:${server.port()}/boom").ok.get.status, 500)
+  assertEq(kept.all.length, 1)
+  assert(kept.all(0).contains("\"status\":500"))
+  assert(kept.all(0).contains("\"route\":\"/boom\""))
+
+// A middleware whose observer replaces the response, inside the access log.
+replacing(next: Handler) -> Handler = request ->
+  request.onFailed((_, _) -> Response.text(503, "replaced").withHeader("X-Inner", "yes"))
+  next(request)
+
+@test("the response the observer is given is the one it returns: an inner observer's decision is sent and logged")
+responseUnchanged()
+  val kept = Kept()
+  val app = router
+    use(accessLog(line -> kept.add(line), ids = counted()))
+    scope("/api")
+      use(replacing)
+      get("/boom", boom)
+  val server = http.serve("127.0.0.1", 0, compiledTable(app).handle).ok.get
+  defer server.shutdown()
+  val answered = http.get(s"http://127.0.0.1:${server.port()}/api/boom").ok.get
+  assertEq(s"${answered.status} ${answered.text} ${answered.header("X-Inner")}", "503 replaced Some(yes)")
+  assertEq(answered.header("X-Request-Id"), None)
+  assertEq(kept.all.map(short), ["GET /api/boom 503 id1 /api/boom"])

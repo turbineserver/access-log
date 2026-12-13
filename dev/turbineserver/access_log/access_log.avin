@@ -49,7 +49,10 @@ private isIdChar(c: char) -> bool =
 // route table answers `404` or `405` included. A request id comes from the request's `X-Request-Id`
 // where `isRequestId` takes it, and from `ids` otherwise, replacing any the request had; a response
 // the handler gave an `X-Request-Id` of its own keeps it. The time is read from `clock` before and
-// after the handler. A handler that traps writes no line, as it gives no response.
+// after the handler. A handler that traps is logged too, through the request's failure observer: its
+// line says the status of the response the server sends, `500` unless an inner observer decided
+// another, and the time it took to fail; the failure's text is not in the line, the server reports
+// it. The observer answers the response it was given, so what is sent is not changed.
 accessLog(
     sink: LogSink = standardError,
     format: LogFormat = PlainLines,
@@ -77,12 +80,22 @@ private recorded(
 ) -> Response
   val start = clock()
   val (inner, id) = identified(request, ids)
+  val seen = seenOf(request)
+  request.onFailed((_, failed) ->
+    logger.info("request", requestFields(seen, failed, clock() - start, id))
+    failed)
   val response = answeredWith(next(inner), id)
   val took = clock() - start
-  logger.info("request", requestFields(request, response, took, id))
+  logger.info("request", requestFields(seenOf(request), response, took, id))
   response
 
-private requestFields(request: ServerRequest, response: Response, took: Duration, id: string) -> Vector[(string, Any)]
+// What a line says of a request, kept as plain values so a failure observer, which may run on
+// another thread, can hold it.
+private data Seen(method: string, path: string, remote: Option[string], route: Option[string])
+
+private seenOf(r: ServerRequest) -> Seen = Seen(r.method, r.path, r.remote, r.route)
+
+private requestFields(request: Seen, response: Response, took: Duration, id: string) -> Vector[(string, Any)]
   val known: Vector[(string, Any)] = [
     ("id", id),
     ("method", request.method),
@@ -116,9 +129,13 @@ private logged(
 ) -> Response
   val start = clock()
   val (inner, id) = identified(request, ids)
+  val seen = seenOf(request)
+  request.onFailed((_, failed) ->
+    sink(logLine(format, seen, failed, clock() - start, id))
+    failed)
   val answered = answeredWith(next(inner), id)
   val took = clock() - start
-  sink(logLine(format, request, answered, took, id))
+  sink(logLine(format, seenOf(request), answered, took, id))
   answered
 
 // The length of the body a response gives, `None` for a streamed one whose length is not said.
@@ -127,7 +144,7 @@ private bodyLength(r: Response) -> Option[long] = r.streamed match
   None -> Some(long(r.body.length))
 
 // The line `format` writes for `request` answered by `response` after `took`, with the id `id`.
-private logLine(format: LogFormat, request: ServerRequest, response: Response, took: Duration, id: string) -> string =
+private logLine(format: LogFormat, request: Seen, response: Response, took: Duration, id: string) -> string =
   format match
     PlainLines -> plainLine(request, response, took, id)
     JsonLines -> jsonLine(request, response, took, id)
@@ -135,7 +152,7 @@ private logLine(format: LogFormat, request: ServerRequest, response: Response, t
 // `GET /items/7 200 12 1.5ms id=… remote=127.0.0.1 route=/items/:id`: a length, an address or a route
 // not known written `-`, and the path's and the route's spaces, quotes, backslashes and control
 // characters as `%XX`.
-private plainLine(request: ServerRequest, response: Response, took: Duration, id: string) -> string
+private plainLine(request: Seen, response: Response, took: Duration, id: string) -> string
   val bytes = bodyLength(response).map(n -> n.toString()).getOrElse("-")
   val remote = request.remote.getOrElse("-")
   val route = request.route.map(plainText).getOrElse("-")
@@ -152,7 +169,7 @@ private needsEscape(c: char) -> bool = c <= ' ' || c == '"' || c == '\\' || c ==
 
 // `{"id":"…","method":"GET","path":"/items/7","status":200,"bytes":12,"micros":1500,"remote":"127.0.0.1","route":"/items/:id"}`:
 // a length, an address or a route not known written `null`.
-private jsonLine(request: ServerRequest, response: Response, took: Duration, id: string) -> string
+private jsonLine(request: Seen, response: Response, took: Duration, id: string) -> string
   val bytes = bodyLength(response).map(n -> n.toString()).getOrElse("null")
   val remote = request.remote.map(jsonString).getOrElse("null")
   val route = request.route.map(jsonString).getOrElse("null")
