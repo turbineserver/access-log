@@ -7,7 +7,7 @@ given an id, which the handler reads and the client gets back.
 
 ```hocon
 dependencies {
-  access-log { git = "github.com/turbineserver/access-log", version = "0.0.1" }
+  access-log { git = "github.com/turbineserver/access-log", version = "0.0.2" }
 }
 ```
 
