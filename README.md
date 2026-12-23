@@ -7,7 +7,7 @@ given an id, which the handler reads and the client gets back.
 
 ```hocon
 dependencies {
-  access-log { git = "github.com/turbineserver/access-log", version = "0.0.4" }
+  access-log { git = "github.com/turbineserver/access-log", version = "0.0.5" }
 }
 ```
 
@@ -52,11 +52,12 @@ As a builder, the same router is
 
 ## The line
 
-A plain line is the method, the decoded path, the status, the body's length in bytes, the time the
+A plain line is the method, the decoded path (never the query), the status, the body's length in bytes, the time the
 handler took, then `id=`, `remote=` and `route=`. A length not known (a streamed body whose length was
 not said), an address not known and a route not known are written `-`; the path's and the route's
-spaces, quotes, backslashes and control characters are written `%XX`, so a line is always one line of
-fields.
+spaces, quotes, backslashes, control characters and line and paragraph separators are written as the
+`%XX` of their UTF-8 bytes, so a line is always one line of fields. Other characters beyond ASCII are
+written as they are: `/caf%C3%A9` is logged `/café`.
 
 `route` is the full pattern of the route that answered, as turbine sets it on the request
 (`ServerRequest.route`) once a route matches, its mount prefixes included: `/api/items/:id`, not
@@ -68,7 +69,8 @@ With `format = JsonLines` each line is a JSON object:
 {"id":"5f0c…e1","method":"PUT","path":"/api/items/7","status":200,"bytes":7,"micros":212,"remote":"127.0.0.1","route":"/api/items/:id"}
 ```
 
-where what is not known is `null`.
+where what is not known is `null`. Control characters and line and paragraph separators in a string are
+written as JSON escapes.
 
 ## The options
 

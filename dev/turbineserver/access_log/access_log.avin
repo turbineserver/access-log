@@ -41,7 +41,7 @@ isRequestId(id: string) -> bool =
   1 <= id.byteLength <= 128 and id.indexWhere(c -> not isIdChar(c)) < 0
 
 private isIdChar(c: char) -> bool =
-  'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or "-._:+/=@".contains(c.toString())
+  'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or "-._:+/=@".contains(c.toString)
 
 // The access log as a middleware: each request passed on to the handler it wraps, with its request
 // id, and a line written to `sink` in `format` once the handler has answered, its response carrying
@@ -164,10 +164,10 @@ private logLine(
     JsonLines -> jsonLine(request, response, took, id)
 
 // `GET /items/7 200 12 1.5ms id=… remote=127.0.0.1 route=/items/:id`: a length, an address or a route
-// not known written `-`, and the path's and the route's spaces, quotes, backslashes and control
-// characters as `%XX`.
+// not known written `-`, and the path's and the route's spaces, quotes, backslashes, control
+// characters and line and paragraph separators as the `%XX` of their UTF-8 bytes.
 private plainLine(request: Seen, response: Response, took: Duration, id: string) -> string
-  val bytes = bodyLength(response).map(n -> n.toString()).getOrElse("-")
+  val bytes = bodyLength(response).map(n -> n.toString).getOrElse("-")
   val remote = request.remote.getOrElse("-")
   val route = request.route.map(plainText).getOrElse("-")
   s"${request.method} ${plainText(request.path)} ${response.status} $bytes $took id=$id remote=$remote route=$route"
@@ -176,15 +176,21 @@ private plainText(text: string) -> string
   if text.indexWhere(c -> needsEscape(c)) < 0 then return text
   val out = StringWriter()
   for c in text.chars
-    if needsEscape(c) then out.write("%" + hexPair(int(c))) else out.write(c.toString())
+    if needsEscape(c) then out.write(percentEncoded(c)) else out.write(c.toString)
   out.text
 
-private needsEscape(c: char) -> bool = c <= ' ' or c == '"' or c == '\\' or c == '\u{7f}'
+private needsEscape(c: char) -> bool = c <= ' ' or c == '"' or c == '\\' or breaksLine(c)
+
+// Whether `c` is DEL, one of the control characters from U+0080 to U+009F, which a terminal may act
+// on, or a line or paragraph separator.
+private breaksLine(c: char) -> bool = '\u{7f}' <= c <= '\u{9f}' or c == '\u{2028}' or c == '\u{2029}'
+
+private percentEncoded(c: char) -> string = c.toString.bytes.map(b -> "%" + hexPair(int(b))).mkString("")
 
 // `{"id":"…","method":"GET","path":"/items/7","status":200,"bytes":12,"micros":1500,"remote":"127.0.0.1","route":"/items/:id"}`:
 // a length, an address or a route not known written `null`.
 private jsonLine(request: Seen, response: Response, took: Duration, id: string) -> string
-  val bytes = bodyLength(response).map(n -> n.toString()).getOrElse("null")
+  val bytes = bodyLength(response).map(n -> n.toString).getOrElse("null")
   val remote = request.remote.map(jsonString).getOrElse("null")
   val route = request.route.map(jsonString).getOrElse("null")
   val fields = Vector(
@@ -200,7 +206,8 @@ private jsonLine(request: Seen, response: Response, took: Duration, id: string) 
   "{" + fields.mkString(",") + "}"
 
 // `text` as a JSON string: in quotes, a quote and a backslash escaped, a control character written
-// `\uXXXX` (`\n`, `\r` and `\t` by their short forms), every other character as it is.
+// `\uXXXX` (`\n`, `\r` and `\t` by their short forms), as are the line and paragraph separators, every
+// other character as it is.
 private jsonString(text: string) -> string
   val out = StringWriter()
   out.write("\"")
@@ -215,9 +222,10 @@ jsonChar('\\') = "\\\\"
 jsonChar('\n') = "\\n"
 jsonChar('\r') = "\\r"
 jsonChar('\t') = "\\t"
-jsonChar('\u{7f}') = "\\u007F"
+jsonChar('\u{2028}') = "\\u2028"
+jsonChar('\u{2029}') = "\\u2029"
 jsonChar(c < ' ') = "\\u00" + hexPair(int(c))
-jsonChar(c) = c.toString()
+jsonChar(c) = if breaksLine(c) then "\\u00" + hexPair(int(c)) else c.toString
 
 // The two upper-case hexadecimal digits of `n`, from 0 to 255.
 private hexPair(n: int) -> string

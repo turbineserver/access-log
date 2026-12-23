@@ -183,3 +183,15 @@ throughServer()
       "{\"id\":\"made-here\",\"method\":\"GET\",\"path\":\"/nobody\",\"status\":404,\"remote\":\"127.0.0.1\",\"route\":null}",
     ],
   )
+
+@test("through a server: a path beyond ASCII and its route are logged as characters, not `%XX`")
+nonAsciiThroughServer()
+  val kept = Kept()
+  val app = router
+    use(accessLog(line -> kept.add(line), ids = () -> "u"))
+    get("/café/:name", named("café"))
+  val server = http.serve("127.0.0.1", 0, compiled(app).handle).ok.get
+  defer server.shutdown()
+  val base = s"http://127.0.0.1:${server.port()}"
+  assertEq(http.get(base + "/caf%C3%A9/%E6%97%A5?q=%C3%A9").ok.get.status, 200)
+  assertEq(kept.all.map(brief), ["GET /café/日 200 id=u route=/café/:name"])
