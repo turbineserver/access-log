@@ -55,9 +55,11 @@ As a builder, the same router is
 A plain line is the method, the decoded path (never the query), the status, the body's length in bytes, the time the
 handler took, then `id=`, `remote=` and `route=`. A length not known (a streamed body whose length was
 not said), an address not known and a route not known are written `-`. In the method, the path, the
-address and the route, the [characters escaped](#what-is-escaped) and spaces, quotes and backslashes
-are written as the `%XX` of their UTF-8 bytes, so a line is always one line of fields. Other
-characters beyond ASCII are written as they are: `/caf%C3%A9` is logged `/café`.
+address and the route, the [characters escaped](#what-is-escaped) are written as the `%XX` of their
+UTF-8 bytes, so a line is always one line of fields, and percent-decoding a field once gives back
+exactly what it was. A path holding a space is logged with `%20`, and one holding the three characters
+`%20` (sent as `%2520`) with `%2520`. Other characters beyond ASCII are written as they are:
+`/caf%C3%A9` is logged `/café`.
 
 `route` is the full pattern of the route that answered, as turbine sets it on the request
 (`ServerRequest.route`) once a route matches, its mount prefixes included: `/api/items/:id`, not
@@ -75,16 +77,18 @@ where what is not known is `null`. In a string, a quote, a backslash and the
 
 ## What is escaped
 
-In all three forms (plain lines, JSON lines and `accessLog(logger)`), these never reach a line as
-themselves:
+These are escaped in the forms marked. "Logger" is `accessLog(logger)`.
 
-| Characters | Code points |
-|---|---|
-| Control characters, DEL included | U+0000 to U+001F, U+007F to U+009F |
-| Line and paragraph separators | U+2028, U+2029 |
-| Text direction marks | U+061C, U+200E, U+200F |
-| Text direction embeddings and overrides | U+202A to U+202E |
-| Text direction isolates | U+2066 to U+2069 |
+| Characters | Code points | Plain and logger | JSON lines |
+|---|---|---|---|
+| Control characters, DEL included | U+0000 to U+001F, U+007F to U+009F | `%XX` | JSON escape |
+| Line and paragraph separators | U+2028, U+2029 | `%XX` | `\uXXXX` |
+| Text direction marks | U+061C, U+200E, U+200F | `%XX` | `\uXXXX` |
+| Text direction embeddings and overrides | U+202A to U+202E | `%XX` | `\uXXXX` |
+| Text direction isolates | U+2066 to U+2069 | `%XX` | `\uXXXX` |
+| Quote and backslash | U+0022, U+005C | `%22`, `%5C` | `\"`, `\\` |
+| Space | U+0020 | `%20` | as it is |
+| Percent sign | U+0025 | `%25` | as it is |
 
 The direction characters are escaped because they can make a line read differently from what it holds.
 A right-to-left override (U+202E) in a path is `%E2%80%AE` in a plain line and `\u202E` in a JSON
@@ -105,9 +109,10 @@ line. Every other character beyond ASCII, right-to-left letters included, is wri
 fields `id`, `method`, `path`, `status`, `bytes`, `micros`, `remote` and `route`, those not known left
 out, after the logger's own fields and in the logger's format. The values of `method`, `path`,
 `remote` and `route` are escaped as in a plain line, whatever the logger's format: a path holding a
-space reaches the logger as `%20`, and a new line as `%0A`. An escaped value holds nothing the
-logger's format escapes in turn. The logger's message and own fields are written as the logger writes
-them. Where the logger leaves out `Info` records, none is made. It takes `clock` and `ids` as above.
+space reaches the logger as `%20`, a new line as `%0A` and a percent sign as `%25`. An escaped value
+holds nothing the logger's format escapes in turn. The logger's message and own fields are written as
+the logger writes them. Where the logger leaves out `Info` records, none is made. It takes `clock` and
+`ids` as above.
 
 ## The request id
 

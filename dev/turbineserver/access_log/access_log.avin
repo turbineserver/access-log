@@ -167,9 +167,9 @@ private logLine(
     JsonLines -> jsonLine(request, response, took, id)
 
 // `GET /items/7 200 12 1.5ms id=… remote=127.0.0.1 route=/items/:id`: a length, an address or a route
-// not known written `-`, and the spaces, quotes, backslashes, control characters, line and paragraph
-// separators and text direction characters of the method, the path, the address and the route as the
-// `%XX` of their UTF-8 bytes.
+// not known written `-`, and the percent signs, spaces, quotes, backslashes, control characters, line
+// and paragraph separators and text direction characters of the method, the path, the address and the
+// route as the `%XX` of their UTF-8 bytes, so decoding a field gives back exactly what it was.
 private plainLine(request: Seen, response: Response, took: Duration, id: string) -> string
   val bytes = bodyLength(response).map(n -> n.toString).getOrElse("-")
   val remote = request.remote.map(plainText).getOrElse("-")
@@ -184,7 +184,7 @@ private plainText(text: string) -> string
   out.text
 
 private needsEscape(c: char) -> bool =
-  c <= ' ' or c == '"' or c == '\\' or breaksLine(c) or turnsText(c)
+  c <= ' ' or c == '%' or c == '"' or c == '\\' or breaksLine(c) or turnsText(c)
 
 // Whether `c` is DEL, one of the control characters from U+0080 to U+009F, which a terminal may act
 // on, or a line or paragraph separator.
