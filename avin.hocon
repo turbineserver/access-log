@@ -1,4 +1,4 @@
-package { name = "access-log", version = "0.0.5", avin = "0.0.82", description = "The access log for turbine: a middleware writing one line for each request a router's subtree answers, its route table's 404 and 405 included, and giving each request an id" }
+package { name = "access-log", version = "0.0.6", avin = "0.0.82", description = "The access log for turbine: a middleware writing one line for each request a router's subtree answers, its route table's 404 and 405 included, and giving each request an id" }
 
 dependencies {
   turbine { git = "github.com/turbineserver/turbine", version = "0.0.24" }

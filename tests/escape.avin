@@ -1,0 +1,131 @@
+module tests
+
+// What is escaped in a line, in each form: each class of character in the method, the path, the
+// address and the route of a request, written by plain lines, by JSON lines and through `avin.log`
+// loggers of both formats; and the characters beyond ASCII that are written as they are.
+import avin.log.{Json, Logger, Sink, Text}
+import avin.net.http
+import avin.net.http.{Response, ServerRequest}
+import avin.time.Instant
+import dev.turbineserver.access_log.{accessLog, JsonLines, PlainLines}
+import dev.turbineserver.turbine.{get, router, use}
+
+// What a logger of `format` writes to `kept`, its time always the epoch.
+escapeLogger(kept: Kept, format: avin.log.Format) -> Logger =
+  Logger(format = format, sink = Sink(line -> kept.add(line)), clock = () -> Instant(0))
+
+// The lines written for a request holding one character in its method, path, address and route,
+// `raw` being the character and `encoded` its `%XX` form: a plain line, a JSON line, and the records
+// of a JSON logger and a text logger, each without its time.
+escapedLines(raw: string, encoded: string) -> Vector[string]
+  val kept = Kept()
+  val request =
+    ServerRequest(s"M$raw", s"/p$encoded", remote = Some(s"h$raw"), route = Some(s"/r$raw"))
+  val forms = Vector(
+    accessLog(line -> kept.add(line), PlainLines, ticking(), () -> "x"),
+    accessLog(line -> kept.add(line), JsonLines, ticking(), () -> "x"),
+    accessLog(escapeLogger(kept, Json), ticking(), () -> "x"),
+    accessLog(escapeLogger(kept, Text), ticking(), () -> "x"),
+  )
+  for form in forms
+    _ = form(hello)(request)
+  val all = kept.all
+  val record = all(2)
+  val text = all(3)
+  Vector(
+    all(0),
+    all(1),
+    record.slice(record.indexOf("\"message\""), record.byteLength),
+    text.slice(text.indexOf("INFO"), text.byteLength),
+  )
+
+// The lines `escapedLines` gives where plain lines and loggers write the character as `plain` and
+// JSON lines as `json`.
+expectedLines(plain: string, json: string) -> Vector[string] = Vector(
+  s"M$plain /p$plain 200 7 1.5ms id=x remote=h$plain route=/r$plain",
+  s"{\"id\":\"x\",\"method\":\"M$json\",\"path\":\"/p$json\",\"status\":200,\"bytes\":7,\"micros\":1500,\"remote\":\"h$json\",\"route\":\"/r$json\"}",
+  s"\"message\":\"request\",\"id\":\"x\",\"method\":\"M$plain\",\"path\":\"/p$plain\",\"status\":200,\"bytes\":7,\"micros\":1500,\"remote\":\"h$plain\",\"route\":\"/r$plain\"}\n",
+  s"INFO  request id=x method=M$plain path=/p$plain status=200 bytes=7 micros=1500 remote=h$plain route=/r$plain\n",
+)
+
+@test("control characters below U+0020: escaped in every form, in every request field")
+c0ControlsEscaped()
+  assertEq(escapedLines("\u{1}", "%01"), expectedLines("%01", "\\u0001"))
+  assertEq(escapedLines("\u{8}", "%08"), expectedLines("%08", "\\u0008"))
+  assertEq(escapedLines("\t", "%09"), expectedLines("%09", "\\t"))
+  assertEq(escapedLines("\n", "%0A"), expectedLines("%0A", "\\n"))
+  assertEq(escapedLines("\r", "%0D"), expectedLines("%0D", "\\r"))
+  assertEq(escapedLines("\u{1b}", "%1B"), expectedLines("%1B", "\\u001B"))
+  assertEq(escapedLines("\u{1f}", "%1F"), expectedLines("%1F", "\\u001F"))
+
+@test("a space, a quote and a backslash: escaped in every form, in every request field")
+fieldBreakersEscaped()
+  assertEq(escapedLines(" ", "%20"), expectedLines("%20", " "))
+  assertEq(escapedLines("\"", "%22"), expectedLines("%22", "\\\""))
+  assertEq(escapedLines("\\", "%5C"), expectedLines("%5C", "\\\\"))
+
+@test("DEL and the C1 controls: escaped in every form, in every request field")
+delAndC1Escaped()
+  assertEq(escapedLines("\u{7f}", "%7F"), expectedLines("%7F", "\\u007F"))
+  assertEq(escapedLines("\u{80}", "%C2%80"), expectedLines("%C2%80", "\\u0080"))
+  assertEq(escapedLines("\u{85}", "%C2%85"), expectedLines("%C2%85", "\\u0085"))
+  assertEq(escapedLines("\u{9b}", "%C2%9B"), expectedLines("%C2%9B", "\\u009B"))
+  assertEq(escapedLines("\u{9f}", "%C2%9F"), expectedLines("%C2%9F", "\\u009F"))
+
+@test("the line and paragraph separators: escaped in every form, in every request field")
+separatorsEscaped()
+  assertEq(escapedLines("\u{2028}", "%E2%80%A8"), expectedLines("%E2%80%A8", "\\u2028"))
+  assertEq(escapedLines("\u{2029}", "%E2%80%A9"), expectedLines("%E2%80%A9", "\\u2029"))
+
+@test("the text direction marks: escaped in every form, in every request field")
+directionMarksEscaped()
+  assertEq(escapedLines("\u{61c}", "%D8%9C"), expectedLines("%D8%9C", "\\u061C"))
+  assertEq(escapedLines("\u{200e}", "%E2%80%8E"), expectedLines("%E2%80%8E", "\\u200E"))
+  assertEq(escapedLines("\u{200f}", "%E2%80%8F"), expectedLines("%E2%80%8F", "\\u200F"))
+
+@test("the text direction embeddings and overrides: escaped in every form, in every request field")
+directionOverridesEscaped()
+  assertEq(escapedLines("\u{202a}", "%E2%80%AA"), expectedLines("%E2%80%AA", "\\u202A"))
+  assertEq(escapedLines("\u{202b}", "%E2%80%AB"), expectedLines("%E2%80%AB", "\\u202B"))
+  assertEq(escapedLines("\u{202c}", "%E2%80%AC"), expectedLines("%E2%80%AC", "\\u202C"))
+  assertEq(escapedLines("\u{202d}", "%E2%80%AD"), expectedLines("%E2%80%AD", "\\u202D"))
+  assertEq(escapedLines("\u{202e}", "%E2%80%AE"), expectedLines("%E2%80%AE", "\\u202E"))
+
+@test("the text direction isolates: escaped in every form, in every request field")
+directionIsolatesEscaped()
+  assertEq(escapedLines("\u{2066}", "%E2%81%A6"), expectedLines("%E2%81%A6", "\\u2066"))
+  assertEq(escapedLines("\u{2067}", "%E2%81%A7"), expectedLines("%E2%81%A7", "\\u2067"))
+  assertEq(escapedLines("\u{2068}", "%E2%81%A8"), expectedLines("%E2%81%A8", "\\u2068"))
+  assertEq(escapedLines("\u{2069}", "%E2%81%A9"), expectedLines("%E2%81%A9", "\\u2069"))
+
+@test("other characters beyond ASCII, the neighbours of the escaped ones included, are written as they are")
+otherCharactersKept()
+  val kept = Vector(
+    ("é", "%C3%A9"),
+    ("日本", "%E6%97%A5%E6%9C%AC"),
+    ("\u{a0}", "%C2%A0"),
+    ("\u{61b}", "%D8%9B"),
+    ("\u{200d}", "%E2%80%8D"),
+    ("\u{2010}", "%E2%80%90"),
+    ("\u{2027}", "%E2%80%A7"),
+    ("\u{202f}", "%E2%80%AF"),
+    ("\u{2065}", "%E2%81%A5"),
+    ("\u{206a}", "%E2%81%AA"),
+  )
+  for (raw, encoded) in kept
+    assertEq(escapedLines(raw, encoded), expectedLines(raw, raw))
+
+@test("a trapping handler's record through a logger holds its path escaped")
+trapEscapedForLogger()
+  val kept = Kept()
+  val app = router
+    use(accessLog(escapeLogger(kept, Json), ticking(), () -> "x"))
+    get("/t/:name", r -> Response.text(200, Vector(r.param("name"))(1)))
+  val table = app.compile().ok.get
+  val server = http.serve("127.0.0.1", 0, table.handle).ok.get
+  defer server.shutdown()
+  val url = s"http://127.0.0.1:${server.port()}/t/a%E2%80%AEb"
+  assertEq(http.get(url).ok.get.status, 500)
+  val all = kept.all
+  assertEq(all.length, 1)
+  assert(all(0).contains("\"path\":\"/t/a%E2%80%AEb\",\"status\":500,"))

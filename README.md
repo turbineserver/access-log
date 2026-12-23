@@ -7,7 +7,7 @@ given an id, which the handler reads and the client gets back.
 
 ```hocon
 dependencies {
-  access-log { git = "github.com/turbineserver/access-log", version = "0.0.5" }
+  access-log { git = "github.com/turbineserver/access-log", version = "0.0.6" }
 }
 ```
 
@@ -54,10 +54,10 @@ As a builder, the same router is
 
 A plain line is the method, the decoded path (never the query), the status, the body's length in bytes, the time the
 handler took, then `id=`, `remote=` and `route=`. A length not known (a streamed body whose length was
-not said), an address not known and a route not known are written `-`; the path's and the route's
-spaces, quotes, backslashes, control characters and line and paragraph separators are written as the
-`%XX` of their UTF-8 bytes, so a line is always one line of fields. Other characters beyond ASCII are
-written as they are: `/caf%C3%A9` is logged `/café`.
+not said), an address not known and a route not known are written `-`. In the method, the path, the
+address and the route, the [characters escaped](#what-is-escaped) and spaces, quotes and backslashes
+are written as the `%XX` of their UTF-8 bytes, so a line is always one line of fields. Other
+characters beyond ASCII are written as they are: `/caf%C3%A9` is logged `/café`.
 
 `route` is the full pattern of the route that answered, as turbine sets it on the request
 (`ServerRequest.route`) once a route matches, its mount prefixes included: `/api/items/:id`, not
@@ -69,8 +69,26 @@ With `format = JsonLines` each line is a JSON object:
 {"id":"5f0c…e1","method":"PUT","path":"/api/items/7","status":200,"bytes":7,"micros":212,"remote":"127.0.0.1","route":"/api/items/:id"}
 ```
 
-where what is not known is `null`. Control characters and line and paragraph separators in a string are
-written as JSON escapes.
+where what is not known is `null`. In a string, a quote, a backslash and the
+[characters escaped](#what-is-escaped) are written as JSON escapes: `\"`, `\\`, `\n`, `\r`, `\t`, and
+`\uXXXX` for the rest.
+
+## What is escaped
+
+In all three forms (plain lines, JSON lines and `accessLog(logger)`), these never reach a line as
+themselves:
+
+| Characters | Code points |
+|---|---|
+| Control characters, DEL included | U+0000 to U+001F, U+007F to U+009F |
+| Line and paragraph separators | U+2028, U+2029 |
+| Text direction marks | U+061C, U+200E, U+200F |
+| Text direction embeddings and overrides | U+202A to U+202E |
+| Text direction isolates | U+2066 to U+2069 |
+
+The direction characters are escaped because they can make a line read differently from what it holds.
+A right-to-left override (U+202E) in a path is `%E2%80%AE` in a plain line and `\u202E` in a JSON
+line. Every other character beyond ASCII, right-to-left letters included, is written as it is.
 
 ## The options
 
@@ -85,8 +103,11 @@ written as JSON escapes.
 
 `accessLog(logger)` writes through an `avin.log` `Logger` instead: an `Info` record `request` with the
 fields `id`, `method`, `path`, `status`, `bytes`, `micros`, `remote` and `route`, those not known left
-out, after the logger's own fields and in the logger's format. Where the logger leaves out `Info`
-records, none is made. It takes `clock` and `ids` as above.
+out, after the logger's own fields and in the logger's format. The values of `method`, `path`,
+`remote` and `route` are escaped as in a plain line, whatever the logger's format: a path holding a
+space reaches the logger as `%20`, and a new line as `%0A`. An escaped value holds nothing the
+logger's format escapes in turn. The logger's message and own fields are written as the logger writes
+them. Where the logger leaves out `Info` records, none is made. It takes `clock` and `ids` as above.
 
 ## The request id
 
