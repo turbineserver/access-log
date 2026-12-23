@@ -38,10 +38,10 @@ newRequestId() -> string = SecureRandom.hexToken(16)
 // ASCII letter or digit or one of `-._:+/=@`, so a log line holding it is still one line of plain
 // fields. Any other is replaced by a new one.
 isRequestId(id: string) -> bool =
-  1 <= id.byteLength <= 128 && id.indexWhere(c -> !isIdChar(c)) < 0
+  1 <= id.byteLength <= 128 and id.indexWhere(c -> not isIdChar(c)) < 0
 
 private isIdChar(c: char) -> bool =
-  'a' <= c <= 'z' || 'A' <= c <= 'Z' || '0' <= c <= '9' || "-._:+/=@".contains(c.toString())
+  'a' <= c <= 'z' or 'A' <= c <= 'Z' or '0' <= c <= '9' or "-._:+/=@".contains(c.toString())
 
 // The access log as a middleware: each request passed on to the handler it wraps, with its request
 // id, and a line written to `sink` in `format` once the handler has answered, its response carrying
@@ -57,7 +57,7 @@ accessLog(
     sink: LogSink = standardError,
     format: LogFormat = PlainLines,
     clock: Clock = monotonic,
-    ids: @sendable () -> string = newRequestId
+    ids: @sendable () -> string = newRequestId,
 ) -> Middleware = next -> request -> logged(next, request, sink, format, clock, ids)
 
 // The access log writing through `logger`: for each request an `Info` record `request` whose fields
@@ -68,7 +68,7 @@ accessLog(
 accessLog(
     logger: Logger,
     clock: Clock = monotonic,
-    ids: @sendable () -> string = newRequestId
+    ids: @sendable () -> string = newRequestId,
 ) -> Middleware = next -> request -> recorded(next, request, logger, clock, ids)
 
 private recorded(
@@ -76,7 +76,7 @@ private recorded(
     request: ServerRequest,
     logger: Logger,
     clock: Clock,
-    ids: @sendable () -> string
+    ids: @sendable () -> string,
 ) -> Response
   val start = clock()
   val (inner, id) = identified(request, ids)
@@ -95,12 +95,17 @@ private data Seen(method: string, path: string, remote: Option[string], route: O
 
 private seenOf(r: ServerRequest) -> Seen = Seen(r.method, r.path, r.remote, r.route)
 
-private requestFields(request: Seen, response: Response, took: Duration, id: string) -> Vector[(string, Any)]
+private requestFields(
+    request: Seen,
+    response: Response,
+    took: Duration,
+    id: string,
+) -> Vector[(string, Any)]
   val known: Vector[(string, Any)] = [
     ("id", id),
     ("method", request.method),
     ("path", request.path),
-    ("status", response.status)
+    ("status", response.status),
   ]
   val bytes: Vector[(string, Any)] = bodyLength(response).map(n -> ("bytes", (n: Any))).toVector
   val micros: Vector[(string, Any)] = [("micros", took.micros)]
@@ -117,7 +122,10 @@ private identified(request: ServerRequest, ids: @sendable () -> string) -> (Serv
 
 // The response carrying the request id `id`, unless the handler gave it one of its own.
 private answeredWith(response: Response, id: string) -> Response =
-  if response.header(RequestIdHeader).isDefined then response else response.withHeader(RequestIdHeader, id)
+  if response.header(RequestIdHeader).isDefined then response else response.withHeader(
+    RequestIdHeader,
+    id,
+  )
 
 private logged(
     next: Handler,
@@ -125,7 +133,7 @@ private logged(
     sink: LogSink,
     format: LogFormat,
     clock: Clock,
-    ids: @sendable () -> string
+    ids: @sendable () -> string,
 ) -> Response
   val start = clock()
   val (inner, id) = identified(request, ids)
@@ -144,7 +152,13 @@ private bodyLength(r: Response) -> Option[long] = r.streamed match
   None -> Some(long(r.body.length))
 
 // The line `format` writes for `request` answered by `response` after `took`, with the id `id`.
-private logLine(format: LogFormat, request: Seen, response: Response, took: Duration, id: string) -> string =
+private logLine(
+    format: LogFormat,
+    request: Seen,
+    response: Response,
+    took: Duration,
+    id: string,
+) -> string =
   format match
     PlainLines -> plainLine(request, response, took, id)
     JsonLines -> jsonLine(request, response, took, id)
@@ -165,7 +179,7 @@ private plainText(text: string) -> string
     if needsEscape(c) then out.write("%" + hexPair(int(c))) else out.write(c.toString())
   out.text
 
-private needsEscape(c: char) -> bool = c <= ' ' || c == '"' || c == '\\' || c == '\u{7f}'
+private needsEscape(c: char) -> bool = c <= ' ' or c == '"' or c == '\\' or c == '\u{7f}'
 
 // `{"id":"…","method":"GET","path":"/items/7","status":200,"bytes":12,"micros":1500,"remote":"127.0.0.1","route":"/items/:id"}`:
 // a length, an address or a route not known written `null`.
@@ -181,7 +195,7 @@ private jsonLine(request: Seen, response: Response, took: Duration, id: string) 
     s"\"bytes\":$bytes",
     s"\"micros\":${took.micros}",
     s"\"remote\":$remote",
-    s"\"route\":$route"
+    s"\"route\":$route",
   )
   "{" + fields.mkString(",") + "}"
 
@@ -208,4 +222,4 @@ jsonChar(c) = c.toString()
 // The two upper-case hexadecimal digits of `n`, from 0 to 255.
 private hexPair(n: int) -> string
   val digits = "0123456789ABCDEF"
-  digits.slice(n / 16, n / 16 + 1) + digits.slice(n % 16, n % 16 + 1)
+  digits.slice(n / 16, n / 16 + 1) + digits.slice(n rem 16, n rem 16 + 1)

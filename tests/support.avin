@@ -23,4 +23,7 @@ counted(prefix: string = "id") -> @sendable () -> string
   () -> s"$prefix${counter.add(1)}"
 
 // A handler answering 200 `hello <id>`, the request id it was given, or `none`.
-hello(r: ServerRequest) -> Response = Response.text(200, s"hello ${r.header("X-Request-Id").getOrElse("none")}")
+hello(r: ServerRequest) -> Response = Response.text(
+  200,
+  s"hello ${r.header("X-Request-Id").getOrElse("none")}",
+)
