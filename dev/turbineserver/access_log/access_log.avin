@@ -122,10 +122,10 @@ private identified(request: ServerRequest, ids: @sendable () -> string) -> (Serv
 
 // The response carrying the request id `id`, unless the handler gave it one of its own.
 private answeredWith(response: Response, id: string) -> Response =
-  if response.header(RequestIdHeader).isDefined then response else response.withHeader(
-    RequestIdHeader,
-    id,
-  )
+  if response.header(RequestIdHeader).isDefined
+    response
+  else
+    response.withHeader(RequestIdHeader, id)
 
 private logged(
     next: Handler,
@@ -183,9 +183,11 @@ private needsEscape(c: char) -> bool = c <= ' ' or c == '"' or c == '\\' or brea
 
 // Whether `c` is DEL, one of the control characters from U+0080 to U+009F, which a terminal may act
 // on, or a line or paragraph separator.
-private breaksLine(c: char) -> bool = '\u{7f}' <= c <= '\u{9f}' or c == '\u{2028}' or c == '\u{2029}'
+private breaksLine(c: char) -> bool =
+  '\u{7f}' <= c <= '\u{9f}' or c == '\u{2028}' or c == '\u{2029}'
 
-private percentEncoded(c: char) -> string = c.toString.bytes.map(b -> "%" + hexPair(int(b))).mkString("")
+private percentEncoded(c: char) -> string =
+  c.toString.bytes.map(b -> "%" + hexPair(int(b))).mkString("")
 
 // `{"id":"…","method":"GET","path":"/items/7","status":200,"bytes":12,"micros":1500,"remote":"127.0.0.1","route":"/items/:id"}`:
 // a length, an address or a route not known written `null`.

@@ -34,9 +34,10 @@ readmeBuiltApp(sink: LogSink) -> Router = router()
   .get("/health", _ -> Response.text(200, "ok"))
   .mount(
     "/api",
-    router().use(
-      accessLog(sink, ids = () -> "5f0ce1")
-    ).get("/items", readmeItems).put("/items/:id", readmeSaveItem),
+    router().use(accessLog(
+      sink,
+      ids = () -> "5f0ce1",
+    )).get("/items", readmeItems).put("/items/:id", readmeSaveItem),
   )
 
 // A plain line with its time left out.
@@ -82,14 +83,12 @@ readmeJson()
   val kept = Kept()
   val app = router
     scope("/api")
-      use(
-        accessLog(
-          line -> kept.add(line),
-          format = JsonLines,
-          clock = ticking(),
-          ids = () -> "5f0ce1",
-        )
-      )
+      use(accessLog(
+        line -> kept.add(line),
+        format = JsonLines,
+        clock = ticking(),
+        ids = () -> "5f0ce1",
+      ))
       put("/items/:id", readmeSaveItem)
   _ = app.compile().ok.get.handle(ServerRequest("PUT", "/api/items/7", remote = Some("127.0.0.1")))
   assertEq(
@@ -116,9 +115,8 @@ readmeLogger()
 
 @test("the README's request id rules: a sensible id kept, any other replaced, a handler's own kept")
 readmeIds()
-  val handler = accessLog(_ -> (), ids = () -> "new")(
-    r -> Response.text(200, r.header(RequestIdHeader).getOrElse(""))
-  )
+  val handler = accessLog(_ -> (), ids = () -> "new")(r ->
+    Response.text(200, r.header(RequestIdHeader).getOrElse("")))
   val kept = handler(ServerRequest("GET", "/", [("X-Request-Id", "abc-1")]))
   assertEq(s"${kept.text} ${kept.header(RequestIdHeader)}", "abc-1 Some(abc-1)")
   val replaced = handler(ServerRequest("GET", "/", [("X-Request-Id", "a b")]))
