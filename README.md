@@ -7,7 +7,7 @@ given an id, which the handler reads and the client gets back.
 
 ```hocon
 dependencies {
-  access-log { git = "github.com/turbineserver/access-log", version = "0.0.6" }
+  access-log { git = "github.com/turbineserver/access-log", version = "0.0.7" }
 }
 ```
 
@@ -110,8 +110,17 @@ fields `id`, `method`, `path`, `status`, `bytes`, `micros`, `remote` and `route`
 out, after the logger's own fields and in the logger's format. The values of `method`, `path`,
 `remote` and `route` are escaped as in a plain line, whatever the logger's format: a path holding a
 space reaches the logger as `%20`, a new line as `%0A` and a percent sign as `%25`. An escaped value
-holds nothing the logger's format escapes in turn. The logger's message and own fields are written as
-the logger writes them. Where the logger leaves out `Info` records, none is made. It takes `clock` and
+holds nothing the logger's format escapes in turn, so it is escaped once; a text logger puts quotes
+around a value holding `=`. The logger's message and own fields are written as the logger writes them.
+
+In a JSON line no key is written twice. A logger field (its own or a child's) named like one of the
+record's keeps the name, and the record's is written with `_2` after it, or the next free number: a
+logger carrying `path` makes the request's path `path_2`. A logger field named `time`, `level` or
+`message`, which every line has, is itself written `time_2`, `level_2` or `message_2`. A text logger
+writes each key as it is, a repeated one each time. Give the logger's fields other names than the
+record's to keep what reads the lines simple.
+
+Where the logger leaves out `Info` records, none is made. It takes `clock` and
 `ids` as above.
 
 ## The request id

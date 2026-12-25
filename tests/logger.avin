@@ -1,0 +1,87 @@
+module tests
+
+// The record written through an `avin.log` logger beside what the logger itself writes: fields of the
+// logger named like the record's or like the line's own `time`, `level` and `message`, and a value
+// escaped once however much of it the logger's format would escape.
+import avin.log.{Json, Logger, Sink, Text}
+import avin.net.http.ServerRequest
+import avin.time.Instant
+import dev.turbineserver.access_log.accessLog
+
+// What the logger of `format` carrying `fields` writes for `request`, after `child` has made the
+// logger given to the access log from it.
+loggedBy(
+    format: avin.log.Format,
+    fields: Vector[(string, Any)],
+    request: ServerRequest,
+    child: (Logger) -> Logger = l -> l,
+) -> string
+  val kept = Kept()
+  val logger = Logger(
+    format = format,
+    sink = Sink(line -> kept.add(line)),
+    clock = () -> Instant(0),
+    fields = fields,
+  )
+  _ = accessLog(child(logger), ticking(), () -> "x")(hello)(request)
+  kept.all(0)
+
+@test("logger fields named `time`, `level` and `message` are written `_2` in a JSON line, the record's own fields under their names")
+lineKeysTaken()
+  val fields: Vector[(string, Any)] = [("time", "t"), ("level", "l"), ("message", "m")]
+  assertEq(
+    loggedBy(Json, fields, ServerRequest("GET", "/a")),
+    "{\"time\":\"1970-01-01T00:00:00Z\",\"level\":\"info\",\"message\":\"request\",\"time_2\":\"t\",\"level_2\":\"l\",\"message_2\":\"m\",\"id\":\"x\",\"method\":\"GET\",\"path\":\"/a\",\"status\":200,\"bytes\":7,\"micros\":1500}\n",
+  )
+
+@test("a logger field named like one of the record's keeps the name in a JSON line, the record's written `_2`")
+recordKeysTaken()
+  val fields: Vector[(string, Any)] = [("id", "shop"), ("path", "/base")]
+  val request = ServerRequest("GET", "/a", remote = Some("h"), route = Some("/r"))
+  assertEq(
+    loggedBy(Json, fields, request),
+    "{\"time\":\"1970-01-01T00:00:00Z\",\"level\":\"info\",\"message\":\"request\",\"id\":\"shop\",\"path\":\"/base\",\"id_2\":\"x\",\"method\":\"GET\",\"path_2\":\"/a\",\"status\":200,\"bytes\":7,\"micros\":1500,\"remote\":\"h\",\"route\":\"/r\"}\n",
+  )
+
+@test("a child logger's field of a record's name, and one already named `_2`: the record's takes the next free key")
+childKeysTaken()
+  val fields: Vector[(string, Any)] = [("status", "up"), ("status_2", "ready")]
+  assertEq(
+    loggedBy(Json, fields, ServerRequest("GET", "/a"), l -> l.child([("method", "m")])),
+    "{\"time\":\"1970-01-01T00:00:00Z\",\"level\":\"info\",\"message\":\"request\",\"status\":\"up\",\"status_2\":\"ready\",\"method\":\"m\",\"id\":\"x\",\"method_2\":\"GET\",\"path\":\"/a\",\"status_3\":200,\"bytes\":7,\"micros\":1500}\n",
+  )
+
+@test("a text logger writes a repeated key as it is, each time")
+textKeysRepeated()
+  val fields: Vector[(string, Any)] = [("path", "/base"), ("level", "l")]
+  assertEq(
+    loggedBy(Text, fields, ServerRequest("GET", "/a")),
+    "1970-01-01T00:00:00Z INFO  request path=/base level=l id=x method=GET path=/a status=200 bytes=7 micros=1500\n",
+  )
+
+// The request target of a path holding a percent sign, a backslash, a C1 control, a line separator
+// and a direction override, which is also how a line writes that path.
+val AwkwardEscaped: string = "/a%25%5C%C2%85%E2%80%A8%E2%80%AEb"
+
+@test("a percent sign and a backslash in a request are escaped once through a logger, the logger's format adding nothing")
+escapedOnce()
+  assertEq(
+    loggedBy(Json, [], ServerRequest("GET", AwkwardEscaped)),
+    s"{\"time\":\"1970-01-01T00:00:00Z\",\"level\":\"info\",\"message\":\"request\",\"id\":\"x\",\"method\":\"GET\",\"path\":\"$AwkwardEscaped\",\"status\":200,\"bytes\":7,\"micros\":1500}\n",
+  )
+  assertEq(
+    loggedBy(Text, [], ServerRequest("GET", AwkwardEscaped)),
+    s"1970-01-01T00:00:00Z INFO  request id=x method=GET path=$AwkwardEscaped status=200 bytes=7 micros=1500\n",
+  )
+
+@test("a logger's own field is escaped by the logger alone")
+ownFieldEscapedByLogger()
+  val line = loggedBy(Json, [("note", "%\\\u{85}\u{202e}")], ServerRequest("GET", "/a"))
+  assert(line.contains("\"note\":\"%\\\\\\u0085\\u202E\",\"id\":\"x\","))
+
+@test("a text logger quotes a path holding `=`, its characters unchanged")
+equalsQuoted()
+  assertEq(
+    loggedBy(Text, [], ServerRequest("GET", "/k=%25%5C")),
+    "1970-01-01T00:00:00Z INFO  request id=x method=GET path=\"/k=%25%5C\" status=200 bytes=7 micros=1500\n",
+  )
