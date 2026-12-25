@@ -72,10 +72,10 @@ trapUnderMount()
     get("/health", fine)
     mount(
       "/api",
-      router().use(accessLog(
-        line -> kept.add(line),
-        ids = counted(),
-      )).get("/boom", boom).get("/ok", fine),
+      router().use(accessLog(line -> kept.add(line), ids = counted())).get("/boom", boom).get(
+        "/ok",
+        fine,
+      ),
     )
   val server = http.serve("127.0.0.1", 0, compiledTable(app).handle).ok.get
   defer server.shutdown()

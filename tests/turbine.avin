@@ -32,13 +32,10 @@ builtApp(kept: Kept) -> Router = router()
   .get("/health", named("health"))
   .mount(
     "/api",
-    router().use(accessLog(
-      line -> kept.add(line),
-      ids = counted(),
-    )).get("/items", named("items")).put(
-      "/items/:id",
-      named("put item"),
-    ),
+    router()
+      .use(accessLog(line -> kept.add(line), ids = counted()))
+      .get("/items", named("items"))
+      .put("/items/:id", named("put item")),
   )
 
 // The table `r` compiles to, trapping where it does not compile.

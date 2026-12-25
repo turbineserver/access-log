@@ -34,10 +34,10 @@ readmeBuiltApp(sink: LogSink) -> Router = router()
   .get("/health", _ -> Response.text(200, "ok"))
   .mount(
     "/api",
-    router().use(accessLog(
-      sink,
-      ids = () -> "5f0ce1",
-    )).get("/items", readmeItems).put("/items/:id", readmeSaveItem),
+    router().use(accessLog(sink, ids = () -> "5f0ce1")).get("/items", readmeItems).put(
+      "/items/:id",
+      readmeSaveItem,
+    ),
   )
 
 // A plain line with its time left out.

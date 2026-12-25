@@ -36,7 +36,9 @@ sentIdKept()
   )
   assertEq(kept.all, ["POST /a 200 23 1.5ms id=abc-123_./:+=@XYZ remote=- route=-"])
 
-@test("an empty id, one too long, and ones holding a space, a quote or a non-ASCII letter are replaced")
+@test(
+  "an empty id, one too long, and ones holding a space, a quote or a non-ASCII letter are replaced"
+)
 badIdsReplaced()
   val kept = Kept()
   val h = accessLog(line -> kept.add(line), clock = ticking(), ids = counted())(hello)
@@ -139,7 +141,9 @@ highControlsEscaped()
     ],
   )
 
-@test("a path sent with characters beyond ASCII is logged decoded, raw or encoded, without its query")
+@test(
+  "a path sent with characters beyond ASCII is logged decoded, raw or encoded, without its query"
+)
 nonAsciiPath()
   val kept = Kept()
   val h = accessLog(line -> kept.add(line), clock = ticking(), ids = counted())(hello)
@@ -153,7 +157,9 @@ nonAsciiPath()
     ],
   )
 
-@test("JSON lines: fields as JSON values, the path escaped as a JSON string, what is not known `null`")
+@test(
+  "JSON lines: fields as JSON values, the path escaped as a JSON string, what is not known `null`"
+)
 jsonLines()
   val kept = Kept()
   val json = accessLog(line -> kept.add(line), JsonLines, ticking(), counted())
