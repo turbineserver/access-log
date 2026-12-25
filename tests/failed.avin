@@ -3,13 +3,14 @@ module tests
 // A handler that traps, through a server: logged once with status `500`, its route and duration, in
 // the plain, JSON-lines and logger forms; a trap under a mounted router; nested access logs each
 // writing a line; a request after a trap logged as any other; and the response an observer is given
-// sent as it was, whatever an inner observer decided.
+// sent as it was, whatever an inner observer decided; and a trap whose report shows a map key taken
+// from the request, which reaches neither the line nor the response.
 import avin.log.{Json, Logger, Sink}
 import avin.net.http
 import avin.net.http.{Handler, Response, ServerRequest}
 import avin.time.Instant
 import dev.turbineserver.access_log.{accessLog, JsonLines}
-import dev.turbineserver.turbine.{get, mount, router, Router, RouteTable, scope, use}
+import dev.turbineserver.turbine.{get, Middleware, mount, router, Router, RouteTable, scope, use}
 
 compiledTable(r: Router) -> RouteTable = r.compile() match
   Ok(table) -> table
@@ -135,6 +136,77 @@ trapLogger()
   assertEq(kept.all.length, 1)
   assert(kept.all(0).contains("\"status\":500"))
   assert(kept.all(0).contains("\"route\":\"/boom\""))
+
+// A handler looking up the account named by the request's `X-Token` in a map holding no such key, so
+// it traps with a report showing the token.
+val accounts: Map[string, string] = {"known-token": "alice"}
+
+byToken(r: ServerRequest) -> Response =
+  Response.text(200, accounts(r.header("X-Token").getOrElse("")))
+
+// A handler looking up the request id it was given in a map holding no such key.
+byId(r: ServerRequest) -> Response =
+  Response.text(200, accounts(r.header("X-Request-Id").getOrElse("")))
+
+// The answer to a request for `/token` carrying the secret token, from a server whose routes are
+// wrapped in `log`.
+secretAnswer(log: Middleware) -> Response
+  val app = router
+    use(log)
+    get("/token", byToken)
+  val server = http.serve("127.0.0.1", 0, compiledTable(app).handle).ok.get
+  defer server.shutdown()
+  http.get(s"http://127.0.0.1:${server.port()}/token", [("X-Token", "s3cret-token")]).ok.get
+
+@test("a handler trapping on a missing map key looked up by a header: neither the plain line nor the response holds the key")
+missingKeyPlain()
+  val kept = Kept()
+  val answered = secretAnswer(accessLog(line -> kept.add(line), ids = counted()))
+  assertEq(answered.status, 500)
+  assert(not answered.text.contains("s3cret"))
+  assert(not answered.headers.toString.contains("s3cret"))
+  assertEq(kept.all.map(short), ["GET /token 500 id=id1 route=/token"])
+  assert(not kept.all(0).contains("s3cret"))
+  assert(not kept.all(0).contains("key not found"))
+
+@test("a handler trapping on a missing map key looked up by a header: the JSON line does not hold the key")
+missingKeyJson()
+  val kept = Kept()
+  val answered = secretAnswer(accessLog(line -> kept.add(line), JsonLines, ids = () -> "x1"))
+  assertEq(answered.status, 500)
+  assert(not answered.text.contains("s3cret"))
+  assertEq(kept.all.length, 1)
+  assert(kept.all(0).contains("\"status\":500"))
+  assert(not kept.all(0).contains("s3cret"))
+  assert(not kept.all(0).contains("key not found"))
+
+@test("a handler trapping on a missing map key looked up by a header: the logger's record does not hold the key")
+missingKeyLogger()
+  val kept = Kept()
+  val logger = Logger(format = Json, sink = Sink(line -> kept.add(line)), clock = () -> Instant(0))
+  val answered = secretAnswer(accessLog(logger, ids = () -> "x1"))
+  assertEq(answered.status, 500)
+  assert(not answered.text.contains("s3cret"))
+  assertEq(kept.all.length, 1)
+  assert(kept.all(0).contains("\"status\":500"))
+  assert(not kept.all(0).contains("s3cret"))
+  assert(not kept.all(0).contains("key not found"))
+
+@test("a handler trapping on a missing map key looked up by its request id: the id is in the line once, as its id, and the trap is not")
+missingKeyById()
+  val kept = Kept()
+  val app = router
+    use(accessLog(line -> kept.add(line), ids = counted()))
+    get("/me", byId)
+  val server = http.serve("127.0.0.1", 0, compiledTable(app).handle).ok.get
+  defer server.shutdown()
+  val answered =
+    http.get(s"http://127.0.0.1:${server.port()}/me", [("X-Request-Id", "client-id-7")]).ok.get
+  assertEq(answered.status, 500)
+  assert(not answered.text.contains("key not found"))
+  assertEq(kept.all.map(short), ["GET /me 500 id=client-id-7 route=/me"])
+  assertEq(kept.all(0).split("client-id-7").length, 2)
+  assert(not kept.all(0).contains("key not found"))
 
 // A middleware whose observer replaces the response, inside the access log.
 replacing(next: Handler) -> Handler = request ->
